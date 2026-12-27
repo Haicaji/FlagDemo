@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 应用清单：构建时会被合并，并经 aapt2 link 编译成二进制 AndroidManifest.xml 打入 APK -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 应用级配置：关闭备份；label 引用 res/values/strings.xml 中的 app_name -->
+    <application
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:theme="@android:style/Theme.Material.Light">
+        <!-- 入口 Activity：MAIN + LAUNCHER 使其出现在桌面启动器中 -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

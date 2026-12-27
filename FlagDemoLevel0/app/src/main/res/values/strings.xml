@@ -1,0 +1,14 @@
+<!-- 字符串资源：aapt2 编译后汇总进 APK 的 resources.arsc -->
+<resources>
+    <!-- 应用名与界面标题 -->
+    <string name="app_name">Level 0</string>
+    <string name="title">Level 0</string>
+    <string name="subtitle">输入 Flag，在本地校验</string>
+    <!-- 输入框提示与提交按钮 -->
+    <string name="input_hint">flag{...}</string>
+    <string name="submit">提交</string>
+    <!-- 校验结果提示 -->
+    <string name="result_empty">请输入 Flag</string>
+    <string name="result_correct">验证通过：Flag 正确</string>
+    <string name="result_wrong">验证失败：Flag 错误</string>
+</resources>
