@@ -6,9 +6,5 @@
   "payload_asset": "payload.bin",
   "payload_format": "FDX1 | version=1 | nonce(12B) | AES-256-GCM(ciphertext|tag)",
   "key_seed": "FlagDemoLevel1-dex-key-2026",
-  "payload_apk_sha256": "1aced2ef769d61ff77235a3f2cd2c558023b0f09cbcdda144698831fbfa59144",
-  "classes_dex_sha256": "9072199b13cf9929919545da55ab07f81640aa625f8d91a58218be387254ef9d",
-  "payload_bin_sha256": "551d9c06c6a94abf0ff91c448f475bf261960a48bcc60098e04b9940984ca0d2",
-  "release_apk_sha256": "270a425204aea79d086c715a6022bf42dc93b142f656ca07f226c7f439105fbb",
-  "created_at": "2026-12-25T09:56:24.509996+00:00"
+  "classes_dex_sha256": "9072199b13cf9929919545da55ab07f81640aa625f8d91a58218be387254ef9d"
 }

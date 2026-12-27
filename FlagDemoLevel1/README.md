@@ -21,7 +21,7 @@ FlagDemoLevel1/
 ├── app/                  # 原应用（payload）：MainActivity / FlagValidator / res / Manifest
 ├── shell/                # 壳源码：ShellComponentFactory / PayloadLoader（不是独立 App）
 ├── pack.py               # 最小加壳器：编译壳 dex、加密 payload、重打包、zipalign、签名
-├── truth/                # 构建产物：classes.dex + meta.json（ground truth）
+├── truth/                # ground truth：meta.json（稳定元信息，入库）；classes.dex / build-info.json 为构建产物（已忽略）
 └── build/                # 中间产物
 ```
 
@@ -37,6 +37,8 @@ python3 pack.py
 ```
 
 `pack.py` 会依次执行：构建 `app` 的 release 原 APK → 用 `javac` + `d8` 编译 `shell/` 为壳 `classes.dex` → AES-256-GCM 加密原 Dex → 以原 APK 为底替换 `classes.dex` 并写入 `assets/payload.bin` → `zipalign` → 用 `../keystore` 签名。
+
+`truth/meta.json` 只保存可复现的稳定字段（包名、壳类型、`key_seed`、`classes_dex_sha256` 等）并纳入 git；每次打包变化的 `truth/classes.dex`、随机 nonce / 本地证书相关的哈希与时间戳（`truth/build-info.json`）已被 git 忽略。
 
 只重新打包已有原 APK 时：
 

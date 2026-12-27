@@ -258,6 +258,7 @@ def align_and_sign(repacked_apk, output_apk, build_tools):
 def write_truth(dex_bytes, payload_apk, payload_bin, output_apk):
     TRUTH_DIR.mkdir(parents=True, exist_ok=True)
     (TRUTH_DIR / "classes.dex").write_bytes(dex_bytes)
+    # 稳定字段（可复现）：随源码入库
     meta = {
         "name": LEVEL_NAME,
         "level": 1,
@@ -266,14 +267,21 @@ def write_truth(dex_bytes, payload_apk, payload_bin, output_apk):
         "payload_asset": PAYLOAD_ASSET,
         "payload_format": "FDX1 | version=1 | nonce(12B) | AES-256-GCM(ciphertext|tag)",
         "key_seed": KEY_SEED,
-        "payload_apk_sha256": hashlib.sha256(payload_apk.read_bytes()).hexdigest(),
         "classes_dex_sha256": hashlib.sha256(dex_bytes).hexdigest(),
+    }
+    (TRUTH_DIR / "meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    # 易变字段（随机 nonce / 本地证书 / 时间戳）：不入库
+    build_info = {
+        "payload_apk_sha256": hashlib.sha256(payload_apk.read_bytes()).hexdigest(),
         "payload_bin_sha256": hashlib.sha256(payload_bin).hexdigest(),
         "release_apk_sha256": hashlib.sha256(output_apk.read_bytes()).hexdigest(),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    (TRUTH_DIR / "meta.json").write_text(
-        json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
+    (TRUTH_DIR / "build-info.json").write_text(
+        json.dumps(build_info, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
 
@@ -309,6 +317,7 @@ def main():
     write_truth(dex_bytes, payload_apk, payload_bin, output_apk)
     print(f"壳 APK: {output_apk}")
     print(f"ground truth: {TRUTH_DIR / 'classes.dex'}")
+    print(f"build info: {TRUTH_DIR / 'build-info.json'}")
 
 
 if __name__ == "__main__":
