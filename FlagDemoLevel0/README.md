@@ -20,10 +20,3 @@
 ./gradlew :app:assembleDebug   # debug APK：app/build/outputs/apk/debug/app-debug.apk
 ./gradlew publishRelease       # 用 ../keystore 证书签名并发布到 ../release/FlagDemoLevel0-release.apk
 ```
-
-## 安装运行
-
-```bash
-adb install -r ../release/FlagDemoLevel0-release.apk
-adb shell am start -n com.unpackeragent.flagdemo.level0/.MainActivity
-```
