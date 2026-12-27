@@ -3,14 +3,12 @@
 
 import argparse
 import hashlib
-import json
 import os
 import re
 import secrets
 import shutil
 import subprocess
 import zipfile
-from datetime import datetime, timezone
 from pathlib import Path
 
 try:
@@ -30,7 +28,6 @@ MIN_SDK = 29
 COMPILE_SDK = 36
 
 BUILD_DIR = ROOT / "build" / "pack"
-TRUTH_DIR = ROOT / "truth"
 RELEASE_DIR = ROOT.parent / "release"
 KEYSTORE_PROPERTIES = ROOT.parent / "keystore" / "keystore.properties"
 DEFAULT_OUTPUT = RELEASE_DIR / f"{LEVEL_NAME}-release.apk"
@@ -255,37 +252,6 @@ def align_and_sign(repacked_apk, output_apk, build_tools):
     run([build_tools / "apksigner", "verify", "--print-certs", output_apk])
 
 
-def write_truth(dex_bytes, payload_apk, payload_bin, output_apk):
-    TRUTH_DIR.mkdir(parents=True, exist_ok=True)
-    (TRUTH_DIR / "classes.dex").write_bytes(dex_bytes)
-    # 稳定字段（可复现）：随源码入库
-    meta = {
-        "name": LEVEL_NAME,
-        "level": 1,
-        "package": PACKAGE_NAME,
-        "shell": "minimal-dex-aes-gcm",
-        "payload_asset": PAYLOAD_ASSET,
-        "payload_format": "FDX1 | version=1 | nonce(12B) | AES-256-GCM(ciphertext|tag)",
-        "key_seed": KEY_SEED,
-        "classes_dex_sha256": hashlib.sha256(dex_bytes).hexdigest(),
-    }
-    (TRUTH_DIR / "meta.json").write_text(
-        json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    # 易变字段（随机 nonce / 本地证书 / 时间戳）：不入库
-    build_info = {
-        "payload_apk_sha256": hashlib.sha256(payload_apk.read_bytes()).hexdigest(),
-        "payload_bin_sha256": hashlib.sha256(payload_bin).hexdigest(),
-        "release_apk_sha256": hashlib.sha256(output_apk.read_bytes()).hexdigest(),
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    (TRUTH_DIR / "build-info.json").write_text(
-        json.dumps(build_info, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-
-
 def main():
     parser = argparse.ArgumentParser(description="FlagDemoLevel1 最小 Dex 加密加壳器")
     parser.add_argument("--apk", help="使用已有的原应用 APK（要求 Manifest 已配置 appComponentFactory）")
@@ -314,10 +280,7 @@ def main():
 
     output_apk = args.out.resolve()
     align_and_sign(repacked_apk, output_apk, build_tools)
-    write_truth(dex_bytes, payload_apk, payload_bin, output_apk)
     print(f"壳 APK: {output_apk}")
-    print(f"ground truth: {TRUTH_DIR / 'classes.dex'}")
-    print(f"build info: {TRUTH_DIR / 'build-info.json'}")
 
 
 if __name__ == "__main__":
