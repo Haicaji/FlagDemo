@@ -16,7 +16,6 @@
 - 原应用 Dex 整体 AES-256-GCM 加密后放在 `assets/payload.bin`，格式：`FDX1` | 版本(1B) | nonce(12B) | AES-256-GCM(ciphertext + 16B tag)
 - 密钥：`SHA-256("FlagDemoLevel1-dex-key-2026")`（`KEY_SEED` 由 `pack.py` 生成到壳源码 `PayloadConfig` 中）
 - 启动时 `ShellComponentFactory.instantiateClassLoader()` 读取并解密 payload，用 `InMemoryDexClassLoader` 加载，明文 Dex 不落盘
-- 未做：native 藏密钥、壳级反调试/反 Frida、APK 签名/CRC 校验、资源加密、混淆
 
 ## 构建
 
