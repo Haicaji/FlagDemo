@@ -10,12 +10,12 @@
 
 ## 防护措施
 
-整体加密壳（单 Dex 整体加密 + `InMemoryDexClassLoader`）：
+整体加密壳（单 Dex 整体加密 + 落地加载）：
 
 - APK 的 `classes.dex` 只含壳类：`ShellComponentFactory`（由 Manifest 的 `appComponentFactory` 生效）+ `PayloadLoader`
 - 原应用 Dex 整体 AES-256-GCM 加密后放在 `assets/payload.bin`，格式：`FDX1` | 版本(1B) | nonce(12B) | AES-256-GCM(ciphertext + 16B tag)
 - 密钥：`SHA-256("FlagDemoLevel1-dex-key-2026")`（`KEY_SEED` 由 `pack.py` 生成到壳源码 `PayloadConfig` 中）
-- 启动时 `ShellComponentFactory.instantiateClassLoader()` 读取并解密 payload，用 `InMemoryDexClassLoader` 加载，明文 Dex 不落盘
+- 启动时 `ShellComponentFactory.instantiateClassLoader()` 读取并解密 payload，将明文 Dex 落地到应用私有目录 `dataDir/payload.dex`（设为只读以满足 Android 14+ 动态加载要求），再用 `DexClassLoader` 加载
 
 ## 构建
 

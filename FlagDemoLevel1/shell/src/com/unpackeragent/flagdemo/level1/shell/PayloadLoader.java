@@ -4,9 +4,9 @@ import android.content.pm.ApplicationInfo;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -18,10 +18,10 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
-import dalvik.system.InMemoryDexClassLoader;
+import dalvik.system.DexClassLoader;
 
 /**
- * 从 APK 的 assets/payload.bin 读取加密 Dex，解密到内存并用 InMemoryDexClassLoader 加载。
+ * 从 APK 的 assets/payload.bin 读取加密 Dex，解密落地到应用私有目录后用 DexClassLoader 加载。
  */
 final class PayloadLoader {
     private static final byte[] MAGIC = {'F', 'D', 'X', '1'};
@@ -29,6 +29,8 @@ final class PayloadLoader {
     private static final int NONCE_SIZE = 12;
     private static final int HEADER_SIZE = MAGIC.length + 1 + NONCE_SIZE;
     private static final int GCM_TAG_BITS = 128;
+    private static final String DEX_FILE_NAME = "payload.dex";
+    private static final String OPTIMIZED_DIR_NAME = "dex_opt";
 
     private static ClassLoader payloadClassLoader;
 
@@ -41,8 +43,36 @@ final class PayloadLoader {
         }
         byte[] payload = readPayload(applicationInfo.sourceDir);
         byte[] dex = decrypt(payload);
-        payloadClassLoader = new InMemoryDexClassLoader(ByteBuffer.wrap(dex), parent);
+        File dexFile = writeDex(applicationInfo.dataDir, dex);
+        File optimizedDir = new File(applicationInfo.dataDir, OPTIMIZED_DIR_NAME);
+        if (!optimizedDir.isDirectory() && !optimizedDir.mkdirs()) {
+            throw new IllegalStateException("Failed to create optimized directory");
+        }
+        payloadClassLoader = new DexClassLoader(
+                dexFile.getAbsolutePath(),
+                optimizedDir.getAbsolutePath(),
+                null,
+                parent);
         return payloadClassLoader;
+    }
+
+    private static File writeDex(String dataDir, byte[] dex) {
+        File dexFile = new File(dataDir, DEX_FILE_NAME);
+        try {
+            if (dexFile.exists() && !dexFile.delete()) {
+                throw new IOException("Failed to delete old dex: " + dexFile);
+            }
+            try (FileOutputStream out = new FileOutputStream(dexFile)) {
+                out.write(dex);
+            }
+            // Android 14+ 要求动态加载的代码文件必须只读
+            if (!dexFile.setReadOnly()) {
+                throw new IOException("Failed to make dex read-only: " + dexFile);
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to write payload dex", e);
+        }
+        return dexFile;
     }
 
     private static byte[] readPayload(String apkPath) {

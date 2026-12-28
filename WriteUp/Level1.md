@@ -4,7 +4,7 @@
 | --- | --- |
 | APK | `release/FlagDemoLevel1-release.apk` |
 | 包名 | `com.unpackeragent.flagdemo.level1` |
-| 防护 | 一代 DEX 壳：`AppComponentFactory` 替换 + `assets/payload.bin`（`FDX1` 头，AES-256-GCM 加密）+ `InMemoryDexClassLoader` 内存加载；`FlagValidator.isValid()` 内含 `Debug.isDebuggerConnected()` 反调试；无混淆 |
+| 防护 | 一代 DEX 壳：`AppComponentFactory` 替换 + `assets/payload.bin`（`FDX1` 头，AES-256-GCM 加密）+ 解密后落地到 `dataDir/payload.dex` 并由 `DexClassLoader` 加载；`FlagValidator.isValid()` 内含 `Debug.isDebuggerConnected()` 反调试；无混淆 |
 | Flag | `flag{lz5+Dy1aG+9sB1ABAgcAXtBZVWdoprz30Bjw5Ley6j+EI5wYG5m+ifQ3qRp/4YuG}` |
 
 ## 思路
@@ -20,7 +20,7 @@
      - 剩余部分：AES-GCM 密文（末尾含 16 字节 Tag），`HEADER_SIZE = 4 + 1 + 12 = 17`
      - Key = `SHA-256("FlagDemoLevel1-dex-key-2026")`
      - 算法 = `AES/GCM/NoPadding`，Tag 长度 128 bit
-   - 解密得到的明文通过 `InMemoryDexClassLoader(ByteBuffer.wrap(plain), parent)` 加载，说明明文就是真实的业务 DEX。
+   - 解密得到的明文写入应用私有目录 `payload.dex`（Android 14+ 要求动态加载的文件只读，写入后 `setReadOnly()`），再通过 `DexClassLoader(dexPath, optimizedDir, null, parent)` 加载，说明明文就是真实的业务 DEX；动态方式可直接从设备的 `/data/data/com.unpackeragent.flagdemo.level1/payload.dex` 获取落地 Dex。
 3. 按上述格式用本地 Python 脚本解密 `assets/payload.bin`，得到 `payload.dex`（magic `dex\n039`，大小 5588 字节，header_size 112，endian_tag `0x12345678`，DEX 结构完整）。用 `baksmali` 反汇编该 DEX：
    ```bash
    java -cp "$(find $ANDROID_HOME/cmdline-tools/latest/lib -name '*.jar' | tr '\n' ':')" \
