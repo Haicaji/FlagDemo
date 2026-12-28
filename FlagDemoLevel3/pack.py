@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FlagDemoLevel3 专用加壳器：函数抽取壳（骨架 Dex + 按类还原的 code.bin）。"""
+"""FlagDemoLevel3 专用加壳器：函数抽取壳（明文骨架 Dex + 按类还原的 code.bin）。"""
 
 import argparse
 import hashlib
@@ -18,12 +18,8 @@ ROOT = Path(__file__).resolve().parent
 LEVEL_NAME = "FlagDemoLevel3"
 PACKAGE_NAME = "com.unpackeragent.flagdemo.level3"
 SHELL_PACKAGE = "com.unpackeragent.flagdemo.level3.shell"
-PAYLOAD_ASSET = "payload.bin"
+SKELETON_ASSET = "skeleton.dex"
 CODE_ASSET = "code.bin"
-PAYLOAD_MAGIC = b"FDM2"
-PAYLOAD_VERSION = 1
-PAYLOAD_CIPHER_CHACHA20_HMAC_SHA256 = 1
-PAYLOAD_CHUNK_SIZE = 4096
 CODE_MAGIC = b"FDC3"
 CODE_VERSION = 1
 CODE_CIPHER_CHACHA20_HMAC_SHA256 = 1
@@ -407,7 +403,7 @@ def extract_method_code(dex_bytes):
 
 
 # ---------------------------------------------------------------------------
-# FDM2 容器（骨架 Dex 使用）与 FDC3 方法体仓库（复用 ChaCha20 + HMAC-SHA256）
+# FDC3 方法体仓库（ChaCha20 + HMAC-SHA256）
 # ---------------------------------------------------------------------------
 
 def _rotl32(value, bits):
@@ -456,12 +452,6 @@ def _chacha20_xor(key, nonce, data, counter=1):
     return bytes(output)
 
 
-def derive_keys(package_name):
-    key = hashlib.sha256(KEY_SEED.encode("utf-8") + b"|" + package_name.encode("utf-8")).digest()
-    mac_key = hashlib.sha256(key + b"|mac").digest()
-    return key, mac_key
-
-
 def derive_class_keys(package_name, descriptor):
     base_key = hashlib.sha256(
         KEY_SEED.encode("utf-8") + b"|" + package_name.encode("utf-8")
@@ -469,83 +459,6 @@ def derive_class_keys(package_name, descriptor):
     class_key = hashlib.sha256(base_key + b"|" + descriptor.encode("utf-8")).digest()
     mac_key = hashlib.sha256(class_key + b"|mac").digest()
     return class_key, mac_key
-
-
-def _chunk_aad(header, index, plain_offset, chunk_len, package_bytes):
-    return header + struct.pack("<HII", index, plain_offset, chunk_len) + package_bytes
-
-
-def encrypt_payload(dex_bytes, package_name=PACKAGE_NAME, chunk_size=PAYLOAD_CHUNK_SIZE):
-    if not dex_bytes:
-        raise SystemExit("原始 Dex 为空")
-    chunk_count = (len(dex_bytes) + chunk_size - 1) // chunk_size
-    if chunk_count == 0 or chunk_count > 256:
-        raise SystemExit(f"分片数量非法: {chunk_count}")
-    header = struct.pack(
-        "<4sBBHII",
-        PAYLOAD_MAGIC,
-        PAYLOAD_VERSION,
-        PAYLOAD_CIPHER_CHACHA20_HMAC_SHA256,
-        chunk_count,
-        len(dex_bytes),
-        0,
-    )
-    key, mac_key = derive_keys(package_name)
-    package_bytes = package_name.encode("utf-8")
-
-    records = []
-    for index in range(chunk_count):
-        plain_offset = index * chunk_size
-        chunk = dex_bytes[plain_offset:plain_offset + chunk_size]
-        nonce = secrets.token_bytes(12)
-        ciphertext = _chacha20_xor(key, nonce, chunk, counter=1)
-        aad = _chunk_aad(header, index, plain_offset, len(chunk), package_bytes)
-        tag = hmac.new(mac_key, aad + ciphertext, hashlib.sha256).digest()
-        records.append(struct.pack("<II", plain_offset, len(chunk)) + nonce + ciphertext + tag)
-
-    payload = header + b"".join(records)
-    if decrypt_payload(payload, package_name) != dex_bytes:
-        raise SystemExit("payload 加解密往返校验失败")
-    return payload
-
-
-def decrypt_payload(payload, package_name=PACKAGE_NAME):
-    if len(payload) < 16 or payload[:4] != PAYLOAD_MAGIC:
-        raise ValueError("bad FDM2 magic")
-    version, cipher, chunk_count, plain_len, reserved = struct.unpack_from("<BBHII", payload, 4)
-    if version != PAYLOAD_VERSION or cipher != PAYLOAD_CIPHER_CHACHA20_HMAC_SHA256:
-        raise ValueError("unsupported FDM2 version/cipher")
-    if chunk_count == 0 or chunk_count > 256 or reserved != 0:
-        raise ValueError("bad FDM2 header")
-    header = payload[:16]
-    package_bytes = package_name.encode("utf-8")
-    key, mac_key = derive_keys(package_name)
-
-    plain = bytearray(plain_len)
-    pos = 16
-    covered = 0
-    for index in range(chunk_count):
-        if pos + 20 > len(payload):
-            raise ValueError("truncated chunk metadata")
-        plain_offset, chunk_len = struct.unpack_from("<II", payload, pos)
-        nonce = payload[pos + 8:pos + 20]
-        pos += 20
-        if chunk_len == 0 or plain_offset != covered or plain_offset + chunk_len > plain_len:
-            raise ValueError("bad chunk layout")
-        if pos + chunk_len + 32 > len(payload):
-            raise ValueError("truncated chunk data")
-        ciphertext = payload[pos:pos + chunk_len]
-        tag = payload[pos + chunk_len:pos + chunk_len + 32]
-        aad = _chunk_aad(header, index, plain_offset, chunk_len, package_bytes)
-        expected = hmac.new(mac_key, aad + ciphertext, hashlib.sha256).digest()
-        if not hmac.compare_digest(expected, tag):
-            raise ValueError("chunk tag mismatch")
-        plain[plain_offset:plain_offset + chunk_len] = _chacha20_xor(key, nonce, ciphertext, counter=1)
-        pos += chunk_len + 32
-        covered += chunk_len
-    if pos != len(payload) or covered != plain_len:
-        raise ValueError("trailing data or length mismatch")
-    return bytes(plain)
 
 
 def encode_class_plaintext(entries):
@@ -746,7 +659,6 @@ def compile_native(ndk_bin):
     out_dir = work_dir / "libs"
     sources = [
         SHELL_JNI_DIR / "native_loader.c",
-        SHELL_JNI_DIR / "fdm2.c",
         SHELL_JNI_DIR / "fdc3.c",
         SHELL_JNI_DIR / "crypto.c",
     ]
@@ -802,7 +714,7 @@ def validate_skeleton_dex(skeleton_bytes, build_tools):
     run([dexdump, "-c", skeleton_path])
 
 
-def build_repacked_apk(payload_apk, shell_dex, native_libs, payload_bin, code_bin, repacked_apk):
+def build_repacked_apk(payload_apk, shell_dex, native_libs, skeleton_bytes, code_bin, repacked_apk):
     with zipfile.ZipFile(payload_apk) as source:
         with zipfile.ZipFile(repacked_apk, "w") as target:
             for info in source.infolist():
@@ -811,7 +723,7 @@ def build_repacked_apk(payload_apk, shell_dex, native_libs, payload_bin, code_bi
                     continue
                 if DEX_ENTRY_RE.fullmatch(name) or name.startswith("lib/"):
                     continue
-                if name in (f"assets/{PAYLOAD_ASSET}", f"assets/{CODE_ASSET}"):
+                if name in (f"assets/{SKELETON_ASSET}", f"assets/{CODE_ASSET}"):
                     continue
                 if name.endswith("/"):
                     target.writestr(info, b"")
@@ -827,7 +739,7 @@ def build_repacked_apk(payload_apk, shell_dex, native_libs, payload_bin, code_bi
                 lib_info.compress_type = zipfile.ZIP_STORED
                 target.writestr(lib_info, native_libs[abi])
 
-            for asset_name, asset_bytes in ((PAYLOAD_ASSET, payload_bin), (CODE_ASSET, code_bin)):
+            for asset_name, asset_bytes in ((SKELETON_ASSET, skeleton_bytes), (CODE_ASSET, code_bin)):
                 asset_info = zipfile.ZipInfo(f"assets/{asset_name}")
                 asset_info.compress_type = zipfile.ZIP_STORED
                 target.writestr(asset_info, asset_bytes)
@@ -868,7 +780,7 @@ def align_and_sign(repacked_apk, output_apk, build_tools):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="FlagDemoLevel3 函数抽取加壳器")
+    parser = argparse.ArgumentParser(description="FlagDemoLevel3 函数抽取加壳器（明文骨架 Dex）")
     parser.add_argument("--apk", help="使用已有的原应用 APK（要求 Manifest 已配置 appComponentFactory）")
     parser.add_argument("--skip-build", action="store_true", help="跳过 Gradle，使用上次构建的原 APK")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUTPUT, help=f"输出 APK 路径（默认 {DEFAULT_OUTPUT}）")
@@ -894,15 +806,14 @@ def main():
         print(f"抽取 {descriptor}: {', '.join(method_names[descriptor])}")
     validate_skeleton_dex(skeleton_bytes, build_tools)
 
-    payload_bin = encrypt_payload(skeleton_bytes)
     code_bin = build_code_blob(class_entries)
-    print(f"骨架 DEX: {len(skeleton_bytes)} bytes -> payload.bin {len(payload_bin)} bytes")
+    print(f"骨架 DEX: {len(skeleton_bytes)} bytes -> {SKELETON_ASSET}（明文）")
     print(f"方法体仓库: code.bin {len(code_bin)} bytes")
 
     repacked_apk = BUILD_DIR / "repacked.apk"
     if repacked_apk.exists():
         repacked_apk.unlink()
-    build_repacked_apk(payload_apk, shell_dex, native_libs, payload_bin, code_bin, repacked_apk)
+    build_repacked_apk(payload_apk, shell_dex, native_libs, skeleton_bytes, code_bin, repacked_apk)
 
     output_apk = args.out.resolve()
     align_and_sign(repacked_apk, output_apk, build_tools)

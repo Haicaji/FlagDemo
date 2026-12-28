@@ -4,7 +4,6 @@
 #include <string.h>
 
 #include "crypto.h"
-#include "fdm2.h"
 #include "fdc3.h"
 #include "shell_config.h"
 
@@ -118,10 +117,17 @@ static int apply_class_record(uint8_t *dex, size_t dex_len,
     return 0;
 }
 
-static jobject native_init(JNIEnv *env, jclass clazz, jbyteArray payload,
+static int is_valid_dex(const uint8_t *data, size_t len) {
+    return len >= FD_DEX_HEADER_SIZE &&
+           memcmp(data, "dex\n", 4) == 0 &&
+           data[7] == 0 &&
+           fd_load_u32_le(data + 32) == len;
+}
+
+static jobject native_init(JNIEnv *env, jclass clazz, jbyteArray skeleton_dex,
                            jbyteArray code_bin, jstring package_name) {
     (void)clazz;
-    if (payload == NULL || code_bin == NULL || package_name == NULL) {
+    if (skeleton_dex == NULL || code_bin == NULL || package_name == NULL) {
         throw_illegal_state(env, "Invalid init arguments");
         return NULL;
     }
@@ -136,46 +142,30 @@ static jobject native_init(JNIEnv *env, jclass clazz, jbyteArray payload,
         return NULL;
     }
 
-    uint8_t *payload_copy = NULL;
-    size_t payload_len = 0;
-    if (read_byte_array(env, payload, &payload_copy, &payload_len) != 0) {
+    uint8_t *skeleton = NULL;
+    size_t skeleton_len = 0;
+    if (read_byte_array(env, skeleton_dex, &skeleton, &skeleton_len) != 0) {
         (*env)->ReleaseStringUTFChars(env, package_name, package_chars);
-        throw_illegal_state(env, "Invalid payload");
+        throw_illegal_state(env, "Invalid skeleton dex");
         return NULL;
     }
     uint8_t *code_copy = NULL;
     size_t code_len = 0;
     if (read_byte_array(env, code_bin, &code_copy, &code_len) != 0) {
-        fd_secure_zero(payload_copy, payload_len);
-        free(payload_copy);
+        fd_secure_zero(skeleton, skeleton_len);
+        free(skeleton);
         (*env)->ReleaseStringUTFChars(env, package_name, package_chars);
         throw_illegal_state(env, "Invalid code blob");
         return NULL;
     }
 
-    uint8_t seed[FD_SEED_LEN];
-    decode_seed(seed);
-    uint8_t *skeleton = NULL;
-    size_t skeleton_len = 0;
-    int rc = fd_fdm2_decrypt(seed, sizeof(seed), package_chars,
-                             payload_copy, payload_len,
-                             &skeleton, &skeleton_len);
-    fd_secure_zero(seed, sizeof(seed));
-    fd_secure_zero(payload_copy, payload_len);
-    free(payload_copy);
-    payload_copy = NULL;
-
-    if (rc != FD_FDM2_OK || skeleton == NULL || skeleton_len == 0) {
-        if (skeleton != NULL) {
-            fd_secure_zero(skeleton, skeleton_len);
-            free(skeleton);
-        }
-        if (code_copy != NULL) {
-            fd_secure_zero(code_copy, code_len);
-            free(code_copy);
-        }
+    if (!is_valid_dex(skeleton, skeleton_len)) {
+        fd_secure_zero(skeleton, skeleton_len);
+        free(skeleton);
+        fd_secure_zero(code_copy, code_len);
+        free(code_copy);
         (*env)->ReleaseStringUTFChars(env, package_name, package_chars);
-        throw_illegal_state(env, "Skeleton payload verification failed");
+        throw_illegal_state(env, "Skeleton dex verification failed");
         return NULL;
     }
     if (fd_fdc3_validate(code_copy, code_len) != FD_FDC3_OK) {

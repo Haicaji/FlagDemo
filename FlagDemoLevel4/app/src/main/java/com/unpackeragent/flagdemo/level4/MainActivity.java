@@ -9,20 +9,20 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
 
+import java.lang.reflect.Method;
 import java.util.Arrays;
 
 /**
- * 应用入口：两步校验界面（Level 4 按函数抽取壳）。
- * 第一步通过壳 StepRuntime 按函数调用 CryptoSteps.digest()，摘要保存在 Native 层；
- * 第二步取出 Native 摘要，按函数调用 CryptoSteps.encrypt(digest) 计算 Flag 并比对。
- * 两次点击分别只还原 digest / encrypt 各自的方法体（同一类的另一个方法仍是空桩）。
+ * 应用入口：两步校验界面。
+ * 第一步（按钮一）经壳 StepRuntime 按类加载 {@link DigestStep} 计算 SHA-256 摘要并暂存在 Java 层；
+ * 第二步（按钮二）经壳 StepRuntime 按类加载 {@link AesStep}，用摘要计算 Flag 并与输入比对。
+ * 两次点击才会依次触发两个受保护类的按类还原，避免两个方法同时出现在内存中。
  */
 public class MainActivity extends Activity {
     private static final String TAG = "FlagDemoLevel4";
-    // 以字符串常量保存类/函数名，MainActivity 字节码不直接引用受保护类
-    private static final String CRYPTO_CLASS = "com.unpackeragent.flagdemo.level4.CryptoSteps";
-    private static final String DIGEST_METHOD = "digest";
-    private static final String ENCRYPT_METHOD = "encrypt";
+    // 以字符串常量形式保存类名，MainActivity 字节码不直接引用这两个类，避免提前触发类加载
+    private static final String DIGEST_STEP_CLASS = "com.unpackeragent.flagdemo.level4.DigestStep";
+    private static final String AES_STEP_CLASS = "com.unpackeragent.flagdemo.level4.AesStep";
 
     private EditText flagInput;
     private TextView statusView;
@@ -54,13 +54,13 @@ public class MainActivity extends Activity {
         });
     }
 
-    // 第一步：按函数加载并调用 CryptoSteps.digest()，摘要存 Native 层后清零 Java 临时数组
+    // 第一步：按类加载 DigestStep（壳还原该类方法体），计算摘要后存入 Java 层
     private void runDigestStep() {
         try {
-            byte[] digest = (byte[]) StepState.invokeStep(
-                    CRYPTO_CLASS, DIGEST_METHOD, new Class<?>[0], new Object[0]);
-            StepState.storeIntermediate(digest);
-            Arrays.fill(digest, (byte) 0);
+            Class<?> stepClass = StepState.loadStepClass(DIGEST_STEP_CLASS);
+            Method run = stepClass.getMethod("run");
+            byte[] digest = (byte[]) run.invoke(null);
+            StepState.store(digest);
             resultView.setText("");
             statusView.setText(R.string.status_step1_done);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
@@ -69,7 +69,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // 第二步：从 Native 层取摘要，按函数加载并调用 CryptoSteps.encrypt(digest) 校验 Flag
+    // 第二步：按类加载 AesStep（壳还原该类方法体），用摘要计算 Flag 并校验
     private void runAesStep() {
         String input = flagInput.getText().toString().trim();
         if (TextUtils.isEmpty(input)) {
@@ -77,22 +77,15 @@ public class MainActivity extends Activity {
             resultView.setTextColor(getColor(android.R.color.holo_red_dark));
             return;
         }
-        byte[] digest;
-        try {
-            digest = StepState.takeIntermediate();
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            Log.e(TAG, "Failed to take intermediate digest", e);
-            statusView.setText(R.string.status_error);
-            return;
-        }
+        byte[] digest = StepState.consume();
         if (digest == null) {
             statusView.setText(R.string.status_need_step1);
             return;
         }
         try {
-            String encoded = (String) StepState.invokeStep(
-                    CRYPTO_CLASS, ENCRYPT_METHOD,
-                    new Class<?>[]{byte[].class}, new Object[]{digest});
+            Class<?> stepClass = StepState.loadStepClass(AES_STEP_CLASS);
+            Method run = stepClass.getMethod("run", byte[].class);
+            String encoded = (String) run.invoke(null, digest);
             boolean success = ("flag{" + encoded + "}").equals(input);
             statusView.setText("");
             resultView.setText(success ? R.string.result_correct : R.string.result_wrong);

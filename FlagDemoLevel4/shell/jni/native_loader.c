@@ -5,13 +5,12 @@
 
 #include "crypto.h"
 #include "fdm2.h"
-#include "fdc4.h"
+#include "fdc3.h"
 #include "shell_config.h"
 
 #define FD_SEED_LEN (FD_SEED_A_LEN + FD_SEED_B_LEN)
 #define FD_MAX_PACKAGE 255u
 #define FD_DEX_HEADER_SIZE 112u
-#define FD_MAX_INTERMEDIATE 256u
 
 typedef struct {
     uint8_t *data;
@@ -23,15 +22,11 @@ static size_t g_skeleton_len = 0;
 static uint8_t *g_code_bin = NULL;
 static size_t g_code_bin_len = 0;
 static char g_package[FD_MAX_PACKAGE + 1] = {0};
+static int g_package_ready = 0;
 
 static fd_buffer_entry *g_restored = NULL;
 static size_t g_restored_count = 0;
 static size_t g_restored_cap = 0;
-
-// 两步校验的中间摘要：保存在 Native 层，take 时清零
-static uint8_t g_intermediate[FD_MAX_INTERMEDIATE] = {0};
-static size_t g_intermediate_len = 0;
-static int g_intermediate_ready = 0;
 
 static void decode_seed(uint8_t seed[FD_SEED_LEN]) {
     size_t i = 0;
@@ -90,21 +85,36 @@ static int track_restored_buffer(uint8_t *data, size_t len) {
     return 0;
 }
 
-static int apply_method_record(uint8_t *dex, size_t dex_len,
-                               const uint8_t *record, size_t record_len) {
-    if (record_len < 8 + 16) {
+static int apply_class_record(uint8_t *dex, size_t dex_len,
+                              const uint8_t *record, size_t record_len) {
+    if (record_len < 4) {
         return -1;
     }
-    uint32_t code_off = fd_load_u32_le(record);
-    uint32_t code_len = fd_load_u32_le(record + 4);
-    if (code_len < 16u || (size_t)code_len != record_len - 8u) {
+    uint32_t method_count = fd_load_u32_le(record);
+    if (method_count == 0 || method_count > 65536u) {
         return -1;
     }
-    if (code_off < FD_DEX_HEADER_SIZE || (size_t)code_off > dex_len ||
-        (size_t)code_len > dex_len - (size_t)code_off) {
+    size_t pos = 4;
+    for (uint32_t i = 0; i < method_count; ++i) {
+        if (record_len - pos < 8) {
+            return -1;
+        }
+        uint32_t code_off = fd_load_u32_le(record + pos);
+        uint32_t code_len = fd_load_u32_le(record + pos + 4);
+        pos += 8;
+        if (code_len < 16u || (size_t)code_len > record_len - pos) {
+            return -1;
+        }
+        if (code_off < FD_DEX_HEADER_SIZE || (size_t)code_off > dex_len ||
+            (size_t)code_len > dex_len - (size_t)code_off) {
+            return -1;
+        }
+        memcpy(dex + code_off, record + pos, code_len);
+        pos += code_len;
+    }
+    if (pos != record_len) {
         return -1;
     }
-    memcpy(dex + code_off, record + 8, code_len);
     return 0;
 }
 
@@ -168,7 +178,7 @@ static jobject native_init(JNIEnv *env, jclass clazz, jbyteArray payload,
         throw_illegal_state(env, "Skeleton payload verification failed");
         return NULL;
     }
-    if (fd_fdc4_validate(code_copy, code_len) != FD_FDC4_OK) {
+    if (fd_fdc3_validate(code_copy, code_len) != FD_FDC3_OK) {
         fd_secure_zero(skeleton, skeleton_len);
         free(skeleton);
         fd_secure_zero(code_copy, code_len);
@@ -192,11 +202,8 @@ static jobject native_init(JNIEnv *env, jclass clazz, jbyteArray payload,
     g_code_bin_len = code_len;
     memcpy(g_package, package_chars, package_len);
     g_package[package_len] = '\0';
+    g_package_ready = 1;
     (*env)->ReleaseStringUTFChars(env, package_name, package_chars);
-
-    fd_secure_zero(g_intermediate, sizeof(g_intermediate));
-    g_intermediate_len = 0;
-    g_intermediate_ready = 0;
 
     jobject buffer = (*env)->NewDirectByteBuffer(env, g_skeleton, (jlong)g_skeleton_len);
     if (buffer == NULL) {
@@ -215,41 +222,16 @@ static jboolean native_is_protected_class(JNIEnv *env, jclass clazz, jstring des
     if (desc_chars == NULL) {
         return JNI_FALSE;
     }
-    jboolean result = fd_fdc4_contains_class(g_code_bin, g_code_bin_len, desc_chars)
+    jboolean result = fd_fdc3_contains(g_code_bin, g_code_bin_len, desc_chars)
                           ? JNI_TRUE
                           : JNI_FALSE;
     (*env)->ReleaseStringUTFChars(env, descriptor, desc_chars);
     return result;
 }
 
-static jboolean native_has_method(JNIEnv *env, jclass clazz,
-                                  jstring descriptor, jstring method_name) {
+static jobject native_restore_class_dex(JNIEnv *env, jclass clazz, jstring descriptor) {
     (void)clazz;
-    if (descriptor == NULL || method_name == NULL ||
-        g_code_bin == NULL || g_code_bin_len == 0) {
-        return JNI_FALSE;
-    }
-    const char *desc_chars = (*env)->GetStringUTFChars(env, descriptor, NULL);
-    if (desc_chars == NULL) {
-        return JNI_FALSE;
-    }
-    const char *name_chars = (*env)->GetStringUTFChars(env, method_name, NULL);
-    if (name_chars == NULL) {
-        (*env)->ReleaseStringUTFChars(env, descriptor, desc_chars);
-        return JNI_FALSE;
-    }
-    jboolean result = fd_fdc4_contains(g_code_bin, g_code_bin_len, desc_chars, name_chars)
-                          ? JNI_TRUE
-                          : JNI_FALSE;
-    (*env)->ReleaseStringUTFChars(env, method_name, name_chars);
-    (*env)->ReleaseStringUTFChars(env, descriptor, desc_chars);
-    return result;
-}
-
-static jobject native_restore_method_dex(JNIEnv *env, jclass clazz,
-                                         jstring descriptor, jstring method_name) {
-    (void)clazz;
-    if (descriptor == NULL || method_name == NULL || g_skeleton == NULL || g_code_bin == NULL) {
+    if (descriptor == NULL || g_skeleton == NULL || g_code_bin == NULL) {
         throw_illegal_state(env, "Shell not initialized");
         return NULL;
     }
@@ -257,27 +239,21 @@ static jobject native_restore_method_dex(JNIEnv *env, jclass clazz,
     if (desc_chars == NULL) {
         return NULL;
     }
-    const char *name_chars = (*env)->GetStringUTFChars(env, method_name, NULL);
-    if (name_chars == NULL) {
-        (*env)->ReleaseStringUTFChars(env, descriptor, desc_chars);
-        return NULL;
-    }
 
     uint8_t seed[FD_SEED_LEN];
     decode_seed(seed);
     uint8_t *record = NULL;
     size_t record_len = 0;
-    int rc = fd_fdc4_decrypt_method(g_code_bin, g_code_bin_len, seed, sizeof(seed),
-                                    g_package, desc_chars, name_chars, &record, &record_len);
+    int rc = fd_fdc3_decrypt_class(g_code_bin, g_code_bin_len, seed, sizeof(seed),
+                                   g_package, desc_chars, &record, &record_len);
     fd_secure_zero(seed, sizeof(seed));
-    (*env)->ReleaseStringUTFChars(env, method_name, name_chars);
     (*env)->ReleaseStringUTFChars(env, descriptor, desc_chars);
 
-    if (rc == FD_FDC4_ERR_NOT_FOUND) {
+    if (rc == FD_FDC3_ERR_NOT_FOUND) {
         return NULL;
     }
-    if (rc != FD_FDC4_OK || record == NULL || record_len == 0) {
-        throw_illegal_state(env, "Failed to decrypt method code");
+    if (rc != FD_FDC3_OK || record == NULL || record_len == 0) {
+        throw_illegal_state(env, "Failed to decrypt class code");
         return NULL;
     }
 
@@ -290,13 +266,13 @@ static jobject native_restore_method_dex(JNIEnv *env, jclass clazz,
     }
     memcpy(dex_copy, g_skeleton, g_skeleton_len);
 
-    int apply_rc = apply_method_record(dex_copy, g_skeleton_len, record, record_len);
+    int apply_rc = apply_class_record(dex_copy, g_skeleton_len, record, record_len);
     fd_secure_zero(record, record_len);
     free(record);
     if (apply_rc != 0) {
         fd_secure_zero(dex_copy, g_skeleton_len);
         free(dex_copy);
-        throw_illegal_state(env, "Invalid method code record");
+        throw_illegal_state(env, "Invalid class code record");
         return NULL;
     }
 
@@ -309,59 +285,10 @@ static jobject native_restore_method_dex(JNIEnv *env, jclass clazz,
 
     jobject buffer = (*env)->NewDirectByteBuffer(env, dex_copy, (jlong)g_skeleton_len);
     if (buffer == NULL) {
-        throw_illegal_state(env, "Failed to create method dex buffer");
+        throw_illegal_state(env, "Failed to create class dex buffer");
         return NULL;
     }
     return buffer;
-}
-
-static void native_store_intermediate(JNIEnv *env, jclass clazz, jbyteArray data) {
-    (void)clazz;
-    if (data == NULL) {
-        throw_illegal_state(env, "Null intermediate data");
-        return;
-    }
-    jsize len = (*env)->GetArrayLength(env, data);
-    if (len <= 0 || (size_t)len > FD_MAX_INTERMEDIATE) {
-        throw_illegal_state(env, "Invalid intermediate length");
-        return;
-    }
-    uint8_t temp[FD_MAX_INTERMEDIATE];
-    (*env)->GetByteArrayRegion(env, data, 0, len, (jbyte *)temp);
-    if ((*env)->ExceptionCheck(env)) {
-        fd_secure_zero(temp, sizeof(temp));
-        return;
-    }
-    fd_secure_zero(g_intermediate, sizeof(g_intermediate));
-    memcpy(g_intermediate, temp, (size_t)len);
-    g_intermediate_len = (size_t)len;
-    g_intermediate_ready = 1;
-    fd_secure_zero(temp, sizeof(temp));
-}
-
-static jbyteArray native_take_intermediate(JNIEnv *env, jclass clazz) {
-    (void)clazz;
-    if (!g_intermediate_ready || g_intermediate_len == 0) {
-        return NULL;
-    }
-    jbyteArray out = (*env)->NewByteArray(env, (jsize)g_intermediate_len);
-    if (out == NULL) {
-        fd_secure_zero(g_intermediate, sizeof(g_intermediate));
-        g_intermediate_len = 0;
-        g_intermediate_ready = 0;
-        return NULL;
-    }
-    (*env)->SetByteArrayRegion(env, out, 0, (jsize)g_intermediate_len,
-                               (const jbyte *)g_intermediate);
-    jboolean failed = (*env)->ExceptionCheck(env);
-    // 取出即清零 Native 缓冲区，由调用方使用返回的 Java 拷贝并在用完后清零
-    fd_secure_zero(g_intermediate, sizeof(g_intermediate));
-    g_intermediate_len = 0;
-    g_intermediate_ready = 0;
-    if (failed) {
-        return NULL;
-    }
-    return out;
 }
 
 static const JNINativeMethod FD_NATIVE_METHODS[] = {
@@ -376,24 +303,9 @@ static const JNINativeMethod FD_NATIVE_METHODS[] = {
         (void *)native_is_protected_class,
     },
     {
-        "nativeHasMethod",
-        "(Ljava/lang/String;Ljava/lang/String;)Z",
-        (void *)native_has_method,
-    },
-    {
-        "nativeRestoreMethodDex",
-        "(Ljava/lang/String;Ljava/lang/String;)Ljava/nio/ByteBuffer;",
-        (void *)native_restore_method_dex,
-    },
-    {
-        "nativeStoreIntermediate",
-        "([B)V",
-        (void *)native_store_intermediate,
-    },
-    {
-        "nativeTakeIntermediate",
-        "()[B",
-        (void *)native_take_intermediate,
+        "nativeRestoreClassDex",
+        "(Ljava/lang/String;)Ljava/nio/ByteBuffer;",
+        (void *)native_restore_class_dex,
     },
 };
 
@@ -439,7 +351,5 @@ JNIEXPORT void JNICALL JNI_OnUnload(JavaVM *vm, void *reserved) {
     g_restored = NULL;
     g_restored_count = 0;
     g_restored_cap = 0;
-    fd_secure_zero(g_intermediate, sizeof(g_intermediate));
-    g_intermediate_len = 0;
-    g_intermediate_ready = 0;
+    g_package_ready = 0;
 }

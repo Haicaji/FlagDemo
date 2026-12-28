@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FlagDemoLevel4 专用加壳器：按函数抽取壳（骨架 Dex + 按函数还原的 code.bin）。"""
+"""FlagDemoLevel4 专用加壳器：函数抽取壳（骨架 Dex + 按类还原的 code.bin）。"""
 
 import argparse
 import hashlib
@@ -24,7 +24,7 @@ PAYLOAD_MAGIC = b"FDM2"
 PAYLOAD_VERSION = 1
 PAYLOAD_CIPHER_CHACHA20_HMAC_SHA256 = 1
 PAYLOAD_CHUNK_SIZE = 4096
-CODE_MAGIC = b"FDC4"
+CODE_MAGIC = b"FDC3"
 CODE_VERSION = 1
 CODE_CIPHER_CHACHA20_HMAC_SHA256 = 1
 KEY_SEED = "FlagDemoLevel4-dex-key-2026"
@@ -35,12 +35,9 @@ COMPILE_SDK = 36
 
 # 需要抽取方法体的类（按此顺序生成 code.bin 索引）
 PROTECTED_CLASSES = (
-    "Lcom/unpackeragent/flagdemo/level4/CryptoSteps;",
+    "Lcom/unpackeragent/flagdemo/level4/DigestStep;",
+    "Lcom/unpackeragent/flagdemo/level4/AesStep;",
 )
-# 每类需要按函数抽取的方法名（按此顺序生成 code.bin 索引）
-EXPECTED_METHODS = {
-    "Lcom/unpackeragent/flagdemo/level4/CryptoSteps;": ("digest", "encrypt"),
-}
 
 BUILD_DIR = ROOT / "build" / "pack"
 RELEASE_DIR = ROOT.parent / "release"
@@ -341,12 +338,11 @@ def recompute_dex_checksum(data):
 
 
 def extract_method_code(dex_bytes):
-    """从原 DEX 按函数抽取受保护方法体，返回 (skeleton_dex, method_entries, method_labels)。"""
+    """从原 DEX 抽取受保护类的方法体，返回 (skeleton_dex, class_entries, method_names)。"""
     dex = DexFile(dex_bytes)
     skeleton = bytearray(dex_bytes)
-    # (descriptor, method_name) -> (code_off, 原始 code_item 字节)
-    method_entries = {}
-    method_labels = {}
+    class_entries = {}
+    method_names = {}
     seen_offsets = set()
 
     for class_idx in range(dex.class_defs_size):
@@ -356,7 +352,9 @@ def extract_method_code(dex_bytes):
             continue
         class_data_off = _u32(dex.data, def_off + 24)
         if class_data_off == 0:
-            raise SystemExit(f"受保护类没有 class_data: {descriptor}")
+            continue
+        entries = []
+        names = []
         for method_idx, access_flags, code_off in parse_class_data_methods(dex.data, class_data_off):
             if code_off == 0:
                 continue
@@ -364,16 +362,14 @@ def extract_method_code(dex_bytes):
             # 跳过构造器/静态初始化器，避免桩破坏验证器对 <init> 的要求
             if name.startswith("<"):
                 continue
-            if name not in EXPECTED_METHODS.get(descriptor, ()):
-                continue
-            if (descriptor, name) in method_entries:
-                raise SystemExit(f"暂不支持同名重载的受保护函数: {descriptor}->{name}")
             code_info = parse_code_item(dex.data, code_off)
             stub_units, min_registers = stub_for_return_type(return_desc)
             if code_info["insns_size"] < len(stub_units):
-                raise SystemExit(f"方法 insns 过小，无法写桩: {descriptor}->{name}{return_desc}")
+                print(f"跳过（insns 过小）: {descriptor}->{name}{return_desc}")
+                continue
             if code_info["registers_size"] < min_registers:
-                raise SystemExit(f"方法寄存器不足，无法写桩: {descriptor}->{name}{return_desc}")
+                print(f"跳过（寄存器不足）: {descriptor}->{name}{return_desc}")
+                continue
             # 桩替换必须保持 code_item 逻辑长度不变（DEX 校验器按顺序遍历 code_item），
             # 因此只支持无 try/catch 的方法；异常处理逻辑放到调用方。
             if code_info["tries_size"] != 0:
@@ -386,30 +382,32 @@ def extract_method_code(dex_bytes):
             seen_offsets.add(code_off)
             original = bytes(dex.data[code_off:code_info["end"]])
             patch_stub(skeleton, code_off, code_info, stub_units)
-            method_entries[(descriptor, name)] = (code_off, original)
-            method_labels[(descriptor, name)] = f"{name}{return_desc}"
+            entries.append((code_off, original))
+            names.append(f"{name}{return_desc}")
+        if not entries:
+            raise SystemExit(f"受保护类未抽取到任何方法: {descriptor}")
+        class_entries[descriptor] = entries
+        method_names[descriptor] = names
 
-    for descriptor in PROTECTED_CLASSES:
-        for expected in EXPECTED_METHODS.get(descriptor, ()):
-            if (descriptor, expected) not in method_entries:
-                raise SystemExit(
-                    f"未找到受保护函数（需检查类名/方法名）: {descriptor}->{expected}"
-                )
+    missing = [desc for desc in PROTECTED_CLASSES if desc not in class_entries]
+    if missing:
+        raise SystemExit(f"未找到受保护类（需检查类名/包名）: {missing}")
 
     skeleton_bytes = recompute_dex_checksum(skeleton)
 
-    # 往返校验：把所有原 code_item 写回骨架 DEX 并重算校验和后必须与原 DEX 逐字节一致
+    # 往返校验：把原 code_item 写回骨架 DEX 并重算校验和后必须与原 DEX 逐字节一致
     restored = bytearray(skeleton_bytes)
-    for code_off, original in method_entries.values():
-        restored[code_off:code_off + len(original)] = original
+    for entries in class_entries.values():
+        for code_off, original in entries:
+            restored[code_off:code_off + len(original)] = original
     if recompute_dex_checksum(restored) != dex_bytes:
         raise SystemExit("骨架 DEX 还原往返校验失败")
 
-    return skeleton_bytes, method_entries, method_labels
+    return skeleton_bytes, class_entries, method_names
 
 
 # ---------------------------------------------------------------------------
-# FDM2 容器（骨架 Dex 使用）与 FDC4 按函数方法体仓库（复用 ChaCha20 + HMAC-SHA256）
+# FDM2 容器（骨架 Dex 使用）与 FDC3 方法体仓库（复用 ChaCha20 + HMAC-SHA256）
 # ---------------------------------------------------------------------------
 
 def _rotl32(value, bits):
@@ -464,15 +462,13 @@ def derive_keys(package_name):
     return key, mac_key
 
 
-def derive_method_keys(package_name, descriptor, method_name):
+def derive_class_keys(package_name, descriptor):
     base_key = hashlib.sha256(
         KEY_SEED.encode("utf-8") + b"|" + package_name.encode("utf-8")
     ).digest()
-    method_key = hashlib.sha256(
-        base_key + b"|" + descriptor.encode("utf-8") + b"|" + method_name.encode("utf-8")
-    ).digest()
-    mac_key = hashlib.sha256(method_key + b"|mac").digest()
-    return method_key, mac_key
+    class_key = hashlib.sha256(base_key + b"|" + descriptor.encode("utf-8")).digest()
+    mac_key = hashlib.sha256(class_key + b"|mac").digest()
+    return class_key, mac_key
 
 
 def _chunk_aad(header, index, plain_offset, chunk_len, package_bytes):
@@ -552,103 +548,87 @@ def decrypt_payload(payload, package_name=PACKAGE_NAME):
     return bytes(plain)
 
 
-def encode_method_plaintext(code_off, original):
-    return struct.pack("<II", code_off, len(original)) + original
+def encode_class_plaintext(entries):
+    parts = [struct.pack("<I", len(entries))]
+    for code_off, original in entries:
+        parts.append(struct.pack("<II", code_off, len(original)))
+        parts.append(original)
+    return b"".join(parts)
 
 
-def build_code_blob(method_entries, package_name=PACKAGE_NAME):
-    keys = []
-    for descriptor in PROTECTED_CLASSES:
-        for name in EXPECTED_METHODS.get(descriptor, ()):
-            if (descriptor, name) in method_entries:
-                keys.append((descriptor, name))
-    if len(keys) != len(method_entries):
-        raise SystemExit("code.bin 中包含未登记的受保护函数")
+def build_code_blob(class_entries, package_name=PACKAGE_NAME):
+    descriptors = [desc for desc in PROTECTED_CLASSES if desc in class_entries]
+    if len(descriptors) != len(class_entries):
+        raise SystemExit("code.bin 中包含未登记的受保护类")
     header = struct.pack(
         "<4sBBHI",
         CODE_MAGIC,
         CODE_VERSION,
         CODE_CIPHER_CHACHA20_HMAC_SHA256,
-        len(keys),
+        len(descriptors),
         0,
     )
-    index_size = sum(
-        2 + len(desc.encode("utf-8")) + 2 + len(name.encode("utf-8")) + 8
-        for desc, name in keys
-    )
+    index_size = sum(2 + len(desc.encode("utf-8")) + 8 for desc in descriptors)
     offset = len(header) + index_size
     index_parts = []
     record_parts = []
-    for descriptor, name in keys:
+    for descriptor in descriptors:
         desc_bytes = descriptor.encode("utf-8")
-        name_bytes = name.encode("utf-8")
-        code_off, original = method_entries[(descriptor, name)]
-        plaintext = encode_method_plaintext(code_off, original)
-        method_key, mac_key = derive_method_keys(package_name, descriptor, name)
+        plaintext = encode_class_plaintext(class_entries[descriptor])
+        class_key, mac_key = derive_class_keys(package_name, descriptor)
         nonce = secrets.token_bytes(12)
-        ciphertext = _chacha20_xor(method_key, nonce, plaintext, counter=1)
+        ciphertext = _chacha20_xor(class_key, nonce, plaintext, counter=1)
         tag = hmac.new(
             mac_key,
-            header + desc_bytes + name_bytes + nonce + ciphertext,
+            header + desc_bytes + nonce + ciphertext,
             hashlib.sha256,
         ).digest()
         record = struct.pack("<I", len(plaintext)) + nonce + ciphertext + tag
         index_parts.append(
-            struct.pack("<H", len(desc_bytes)) + desc_bytes
-            + struct.pack("<H", len(name_bytes)) + name_bytes
-            + struct.pack("<II", offset, len(record))
+            struct.pack("<H", len(desc_bytes)) + desc_bytes + struct.pack("<II", offset, len(record))
         )
         record_parts.append(record)
         offset += len(record)
 
     blob = header + b"".join(index_parts) + b"".join(record_parts)
-    for descriptor, name in keys:
-        decrypted = decrypt_method_record(blob, descriptor, name, package_name)
-        if decrypted != encode_method_plaintext(*method_entries[(descriptor, name)]):
-            raise SystemExit(f"FDC4 加解密往返校验失败: {descriptor}->{name}")
+    for descriptor in descriptors:
+        decrypted = decrypt_class_record(blob, descriptor, package_name)
+        if decrypted != encode_class_plaintext(class_entries[descriptor]):
+            raise SystemExit(f"FDC3 加解密往返校验失败: {descriptor}")
     return blob
 
 
-def decrypt_method_record(blob, descriptor, method_name, package_name=PACKAGE_NAME):
+def decrypt_class_record(blob, descriptor, package_name=PACKAGE_NAME):
     if len(blob) < 12 or blob[:4] != CODE_MAGIC:
-        raise ValueError("bad FDC4 magic")
-    version, cipher, method_count, reserved = struct.unpack_from("<BBHI", blob, 4)
+        raise ValueError("bad FDC3 magic")
+    version, cipher, class_count, reserved = struct.unpack_from("<BBHI", blob, 4)
     if version != CODE_VERSION or cipher != CODE_CIPHER_CHACHA20_HMAC_SHA256:
-        raise ValueError("unsupported FDC4 version/cipher")
-    if method_count == 0 or reserved != 0:
-        raise ValueError("bad FDC4 header")
+        raise ValueError("unsupported FDC3 version/cipher")
+    if class_count == 0 or reserved != 0:
+        raise ValueError("bad FDC3 header")
     pos = 12
     desc_bytes = descriptor.encode("utf-8")
-    name_bytes = method_name.encode("utf-8")
-    for _ in range(method_count):
+    for _ in range(class_count):
         desc_len = struct.unpack_from("<H", blob, pos)[0]
         pos += 2
         entry_desc = blob[pos:pos + desc_len]
         pos += desc_len
-        name_len = struct.unpack_from("<H", blob, pos)[0]
-        pos += 2
-        entry_name = blob[pos:pos + name_len]
-        pos += name_len
         rec_off, rec_size = struct.unpack_from("<II", blob, pos)
         pos += 8
-        if entry_desc != desc_bytes or entry_name != name_bytes:
+        if entry_desc != desc_bytes:
             continue
         plain_len = struct.unpack_from("<I", blob, rec_off)[0]
         if plain_len + 48 != rec_size:
-            raise ValueError("bad FDC4 record size")
+            raise ValueError("bad FDC3 record size")
         nonce = blob[rec_off + 4:rec_off + 16]
         ciphertext = blob[rec_off + 16:rec_off + 16 + plain_len]
         tag = blob[rec_off + 16 + plain_len:rec_off + 16 + plain_len + 32]
-        method_key, mac_key = derive_method_keys(package_name, descriptor, method_name)
-        expected = hmac.new(
-            mac_key,
-            blob[:12] + desc_bytes + name_bytes + nonce + ciphertext,
-            hashlib.sha256,
-        ).digest()
+        class_key, mac_key = derive_class_keys(package_name, descriptor)
+        expected = hmac.new(mac_key, blob[:12] + desc_bytes + nonce + ciphertext, hashlib.sha256).digest()
         if not hmac.compare_digest(expected, tag):
-            raise ValueError("FDC4 tag mismatch")
-        return _chacha20_xor(method_key, nonce, ciphertext, counter=1)
-    raise ValueError("FDC4 (descriptor, method) not found")
+            raise ValueError("FDC3 tag mismatch")
+        return _chacha20_xor(class_key, nonce, ciphertext, counter=1)
+    raise ValueError("FDC3 descriptor not found")
 
 
 # ---------------------------------------------------------------------------
@@ -725,7 +705,8 @@ def compile_shell(android_jar, d8):
         raise SystemExit("壳 dex 格式无效")
     for forbidden in (
         b"MainActivity",
-        b"CryptoSteps",
+        b"DigestStep",
+        b"AesStep",
         KEY_SEED.encode("utf-8"),
     ):
         if forbidden in shell_dex:
@@ -766,7 +747,7 @@ def compile_native(ndk_bin):
     sources = [
         SHELL_JNI_DIR / "native_loader.c",
         SHELL_JNI_DIR / "fdm2.c",
-        SHELL_JNI_DIR / "fdc4.c",
+        SHELL_JNI_DIR / "fdc3.c",
         SHELL_JNI_DIR / "crypto.c",
     ]
     abi_prefixes = {"arm64-v8a": "aarch64", "x86_64": "x86_64"}
@@ -887,7 +868,7 @@ def align_and_sign(repacked_apk, output_apk, build_tools):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="FlagDemoLevel4 按函数抽取加壳器")
+    parser = argparse.ArgumentParser(description="FlagDemoLevel4 函数抽取加壳器")
     parser.add_argument("--apk", help="使用已有的原应用 APK（要求 Manifest 已配置 appComponentFactory）")
     parser.add_argument("--skip-build", action="store_true", help="跳过 Gradle，使用上次构建的原 APK")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUTPUT, help=f"输出 APK 路径（默认 {DEFAULT_OUTPUT}）")
@@ -908,13 +889,13 @@ def main():
     dex_entry, dex_bytes = extract_payload_dex(payload_apk)
     print(f"payload dex: {dex_entry} ({len(dex_bytes)} bytes)")
 
-    skeleton_bytes, method_entries, method_labels = extract_method_code(dex_bytes)
-    for descriptor, name in method_entries:
-        print(f"抽取 {descriptor}->{method_labels[(descriptor, name)]}")
+    skeleton_bytes, class_entries, method_names = extract_method_code(dex_bytes)
+    for descriptor in PROTECTED_CLASSES:
+        print(f"抽取 {descriptor}: {', '.join(method_names[descriptor])}")
     validate_skeleton_dex(skeleton_bytes, build_tools)
 
     payload_bin = encrypt_payload(skeleton_bytes)
-    code_bin = build_code_blob(method_entries)
+    code_bin = build_code_blob(class_entries)
     print(f"骨架 DEX: {len(skeleton_bytes)} bytes -> payload.bin {len(payload_bin)} bytes")
     print(f"方法体仓库: code.bin {len(code_bin)} bytes")
 

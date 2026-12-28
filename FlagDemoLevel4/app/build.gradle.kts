@@ -17,7 +17,7 @@ android {
         versionName = "1.0"
     }
 
-    // 构建类型：payload 不做混淆，最终由 pack.py 按函数抽取、打壳并签名
+    // 构建类型：payload 不做混淆，最终由 pack.py 抽取方法体、打壳并签名
     buildTypes {
         release {
             isMinifyEnabled = false

@@ -14,12 +14,12 @@ import dalvik.system.InMemoryDexClassLoader;
 
 /**
  * 函数抽取壳的资源加载入口：
- * - 读取 payload.bin（FDM2 加密的骨架 Dex）与 code.bin（FDC3 加密的方法体仓库）；
- * - 交给 native 解密骨架 Dex 并保存 code.bin 索引；
+ * - 读取 skeleton.dex（明文骨架 Dex）与 code.bin（FDC3 加密的方法体仓库）；
+ * - 交给 native 校验骨架 Dex 并保存 code.bin 索引；
  * - 受保护类被加载时，再按类向 native 请求还原后的 Dex 副本。
  */
 final class PayloadLoader {
-    private static final String PAYLOAD_ASSET = "payload.bin";
+    private static final String SKELETON_ASSET = "skeleton.dex";
     private static final String CODE_ASSET = "code.bin";
     private static final String NATIVE_LIBRARY = "flagdemo_shell";
 
@@ -39,11 +39,11 @@ final class PayloadLoader {
         } catch (UnsatisfiedLinkError e) {
             throw new IllegalStateException("Failed to load shell library", e);
         }
-        byte[] payload = readAsset(applicationInfo.sourceDir, PAYLOAD_ASSET);
+        byte[] skeletonDex = readAsset(applicationInfo.sourceDir, SKELETON_ASSET);
         byte[] codeBin = readAsset(applicationInfo.sourceDir, CODE_ASSET);
-        ByteBuffer skeleton = nativeInit(payload, codeBin, applicationInfo.packageName);
+        ByteBuffer skeleton = nativeInit(skeletonDex, codeBin, applicationInfo.packageName);
         if (skeleton == null) {
-            throw new IllegalStateException("Failed to decrypt skeleton dex");
+            throw new IllegalStateException("Failed to initialize skeleton dex");
         }
         skeletonBuffer = skeleton;
         // 骨架 Dex 加载器：负责普通 payload 类（MainActivity / StepState / R 等）
@@ -71,7 +71,7 @@ final class PayloadLoader {
     }
 
     // 由 libflagdemo_shell.so 通过 JNI_OnLoad + RegisterNatives 注册
-    private static native ByteBuffer nativeInit(byte[] payload, byte[] codeBin, String packageName);
+    private static native ByteBuffer nativeInit(byte[] skeletonDex, byte[] codeBin, String packageName);
 
     private static native boolean nativeIsProtectedClass(String descriptor);
 

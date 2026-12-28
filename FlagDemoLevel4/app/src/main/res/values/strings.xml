@@ -2,13 +2,13 @@
     <!-- 应用名与界面标题 -->
     <string name="app_name">Level 4</string>
     <string name="title">Level 4</string>
-    <string name="subtitle">输入 Flag，分两步本地校验（按函数抽取）</string>
+    <string name="subtitle">输入 Flag，分两步本地校验</string>
+    <!-- 输入框提示与两步按钮 -->
     <string name="input_hint">flag{...}</string>
-    <!-- 两步按钮 -->
     <string name="step1">① 计算摘要</string>
     <string name="step2">② 校验 Flag</string>
     <!-- 步骤状态提示 -->
-    <string name="status_step1_done">摘要已生成（保存在 Native 层），请点击第二步</string>
+    <string name="status_step1_done">摘要已生成（保存在 Java 层），请点击第二步</string>
     <string name="status_need_step1">请先点击第一步计算摘要</string>
     <string name="status_error">执行失败：壳还原或反射调用异常</string>
     <!-- 校验结果提示 -->

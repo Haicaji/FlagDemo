@@ -33,7 +33,7 @@
         android:inputType="text"
         android:maxLines="1" />
 
-    <!-- 第一步：计算 SHA-256 摘要（按函数还原 CryptoSteps.digest） -->
+    <!-- 第一步：计算 SHA-256 摘要（触发 DigestStep 按类还原） -->
     <Button
         android:id="@+id/step1_button"
         android:layout_width="match_parent"
@@ -41,7 +41,7 @@
         android:layout_marginTop="16dp"
         android:text="@string/step1" />
 
-    <!-- 第二步：AES 计算并校验 Flag（按函数还原 CryptoSteps.encrypt） -->
+    <!-- 第二步：AES 计算并校验 Flag（触发 AesStep 按类还原） -->
     <Button
         android:id="@+id/step2_button"
         android:layout_width="match_parent"
