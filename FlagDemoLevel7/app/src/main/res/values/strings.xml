@@ -1,0 +1,15 @@
+<!-- 字符串资源：单步校验界面（与 Level 0 保持一致） -->
+<resources>
+    <!-- 应用名与界面标题 -->
+    <string name="app_name">Level 7</string>
+    <string name="title">Level 7</string>
+    <string name="subtitle">输入 Flag，在本地校验（VMP）</string>
+    <!-- 输入框提示与提交按钮 -->
+    <string name="input_hint">flag{...}</string>
+    <string name="submit">提交</string>
+    <!-- 校验结果提示 -->
+    <string name="result_empty">请输入 Flag</string>
+    <string name="result_correct">验证通过：Flag 正确</string>
+    <string name="result_wrong">验证失败：Flag 错误</string>
+    <string name="result_error">执行失败：VMP 原生调用异常</string>
+</resources>
